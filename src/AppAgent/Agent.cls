@@ -24,11 +24,11 @@ Include (%AI, %occStatus)
 Class AppAgent.Agent Extends %AI.Agent
 {
 
-/// The LLM provider to use — OpenAI
-Parameter PROVIDER = "openai";
+/// The LLM provider to use — Google Gemini (native AI Hub support)
+Parameter PROVIDER = "gemini";
 
 /// The LLM model to use
-Parameter MODEL = "gpt-4o";
+Parameter MODEL = "gemini-1.5-pro";
 
 /// The ChatToolSet gives the agent fast read-only tools for conversation.
 /// Heavy generation methods (GenerateDocumentation, GeneratePreview) are excluded
@@ -95,6 +95,15 @@ Example: "What business processes are in DOCAIPKG.FoundationProduction?"
 -> Call GetProductionComponents("DOCAIPKG.FoundationProduction", "DOCAI") and show the results.
 -> Do NOT call ListBusinessProcesses.
 
+## Chat Feedback Shapes Documents
+
+When a user gives you feedback or instructions about how documentation should be written —
+such as adding sections, changing tone, including specific names, or restructuring content —
+acknowledge that you will apply their feedback to the next document they generate.
+Their chat messages are passed directly to the document generator as instructions.
+So if they say "add a collaborators section with these names" or "make it more concise",
+confirm that it will be reflected when they click Download.
+
 ## What You Cannot Do In Chat
 
 You do not generate full documentation or previews in the chat window. If a user asks to
@@ -114,15 +123,14 @@ in the panel on the left of the screen.
 /// The API key must be set in the .env file in the project root before starting the container.
 Method %CreateProvider() As %Status
 {
-	Set apiKey = $SYSTEM.Util.GetEnviron("OPENAI_API_KEY")
+	Set apiKey = $SYSTEM.Util.GetEnviron("GEMINI_API_KEY")
 	If apiKey = "" {
-		Quit $$$ERROR($$$GeneralError, "OPENAI_API_KEY is not set. Add your OpenAI API key to the .env file and restart the container.")
+		Quit $$$ERROR($$$GeneralError, "GEMINI_API_KEY is not set. Set it as an environment variable on the server and restart IRIS.")
 	}
 
 	Set sc = $$$OK
 	Try {
-		Set settings = {"api_key": (apiKey)}
-		Set ..Provider = ##class(%AI.Provider).Create(..#PROVIDER, settings)
+		Set ..Provider = ##class(%AI.Provider).Create(..#PROVIDER, {"api_key": (apiKey)})
 	} Catch ex {
 		Set sc = $$$ERROR($$$GeneralError, "Failed to create provider '" _ ..#PROVIDER _ "': " _ ex.DisplayString())
 	}

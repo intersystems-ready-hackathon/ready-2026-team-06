@@ -275,6 +275,44 @@ ClassMethod ExtractDTLsFromRule(RuleClassName As %String) As %DynamicArray [ Pri
 	Quit dtls
 }
 
+/// Analyzes a template document and produces a detailed structural blueprint
+/// describing the exact format, hierarchy, content patterns, and tone of each section.
+/// This blueprint is then used as precise formatting instructions for document generation
+/// instead of asking the LLM to loosely eyeball the raw template text.
+ClassMethod AnalyzeTemplate(TemplateText As %String) As %String [ Private ]
+{
+	Set prompt = "You are a document structure analyst. Analyze the following document and produce a detailed structural blueprint." _ $CHAR(10)
+	Set prompt = prompt _ "For EACH section in the document, describe:" _ $CHAR(10)
+	Set prompt = prompt _ "1. The exact heading text and its level (H1, H2, H3, H4)" _ $CHAR(10)
+	Set prompt = prompt _ "2. The content format used within that section: bullet points, numbered lists, paragraphs, tables, or a mix" _ $CHAR(10)
+	Set prompt = prompt _ "3. The approximate length and level of detail (brief one-liner, short paragraph, detailed multi-paragraph)" _ $CHAR(10)
+	Set prompt = prompt _ "4. Whether sub-items use bold labels (e.g. Type:, Purpose:) followed by descriptions" _ $CHAR(10)
+	Set prompt = prompt _ "5. Any specific patterns like: numbered steps, question-and-answer format, requirement lists, process flows" _ $CHAR(10)
+	Set prompt = prompt _ "6. The overall tone: formal, conversational, technical, executive" _ $CHAR(10) _ $CHAR(10)
+	Set prompt = prompt _ "Output the blueprint as a structured list that another writer could follow exactly to produce a document with identical formatting." _ $CHAR(10)
+	Set prompt = prompt _ "Use markdown heading syntax (# ## ###) in your blueprint to show the heading levels." _ $CHAR(10) _ $CHAR(10)
+	Set prompt = prompt _ "Document to analyze:" _ $CHAR(10) _ TemplateText
+
+	Set apiKey = $SYSTEM.Util.GetEnviron("GEMINI_API_KEY")
+	If apiKey = "" Quit TemplateText
+
+	Set blueprint = ""
+	Try {
+		Set provider = ##class(%AI.Provider).Create("gemini", {"api_key": (apiKey)})
+		Set agent = ##class(%AI.Agent).%New(provider)
+		Set agent.Model = "gemini-1.5-pro"
+		Set agent.SystemPrompt = "You are a document structure analyst. Output only the structural blueprint, no commentary."
+		Set session = agent.CreateSession()
+		Set response = agent.Chat(session, prompt)
+		Set blueprint = response.Content
+	} Catch ex {
+		Set blueprint = TemplateText
+	}
+
+	If blueprint = "" Set blueprint = TemplateText
+	Quit blueprint
+}
+
 /// Find all DTL Data Transformations referenced inside the business rules of a production
 /// 
 /// Productions often invoke DTLs from within routing engine business rules using
@@ -452,7 +490,7 @@ ClassMethod GetBPLSource(ClassName As %String(DESCRIPTION="The full class name o
 /// 
 /// For BPL: explains the workflow purpose, each step and decision point,
 /// routing logic, error handling, and what the process orchestrates.
-ClassMethod GenerateComponentDocumentation(ClassName As %String(DESCRIPTION="The full class name of the DTL or BPL to document"), ComponentType As %String(DESCRIPTION="The type of component: DTL or BPL"), Namespace As %String = "", TemplateText As %String = "", Audience As %String = "developer") As %DynamicObject
+ClassMethod GenerateComponentDocumentation(ClassName As %String(DESCRIPTION="The full class name of the DTL or BPL to document"), ComponentType As %String(DESCRIPTION="The type of component: DTL or BPL"), Namespace As %String = "", TemplateText As %String = "", Audience As %String = "developer", UserInstructions As %String = "") As %DynamicObject
 {
 	New $NAMESPACE
 	If Namespace '= "" Set $NAMESPACE = Namespace
@@ -509,26 +547,27 @@ ClassMethod GenerateComponentDocumentation(ClassName As %String(DESCRIPTION="The
 		Set prompt = prompt _ "IMPORTANT AUDIENCE INSTRUCTION: " _ audienceInstructions _ $CHAR(10)
 	}
 	If TemplateText '= "" {
-		Set prompt = prompt _ "IMPORTANT: The user has provided an example document to use as a style template." _ $CHAR(10)
-		Set prompt = prompt _ "Replicate its exact section structure, headings, tone, and level of detail." _ $CHAR(10)
-		Set prompt = prompt _ "ALWAYS use markdown heading syntax (# ## ###) for section titles — never output headings as plain text." _ $CHAR(10)
-		Set prompt = prompt _ "Example template document: " _ $CHAR(10) _ TemplateText _ $CHAR(10) _ $CHAR(10)
+		Set blueprint = ..AnalyzeTemplate(TemplateText)
+		Set prompt = prompt _ "IMPORTANT: The user has provided a template document. An analysis of its exact structure is below." _ $CHAR(10)
+		Set prompt = prompt _ "Follow this structural blueprint precisely — match every heading level, content format, and style." _ $CHAR(10)
+		Set prompt = prompt _ "ALWAYS use markdown heading syntax (# ## ###) for section titles." _ $CHAR(10)
+		Set prompt = prompt _ "STRUCTURAL BLUEPRINT TO FOLLOW:" _ $CHAR(10) _ blueprint _ $CHAR(10) _ $CHAR(10)
 	}
 	Set prompt = prompt _ "Write in clear plain English suitable for both technical and non-technical readers." _ $CHAR(10)
+	If UserInstructions '= "" {
+		Set prompt = prompt _ $CHAR(10) _ "IMPORTANT: The user had a conversation before generating this document. Here are their messages — follow any guidance they provided about how the documentation should be written:" _ $CHAR(10)
+		Set prompt = prompt _ UserInstructions _ $CHAR(10)
+	}
 	Set prompt = prompt _ "Here is the " _ compType _ " source: " _ $CHAR(10) _ source
 
-	// Step 3 — Verify API key
-	Set apiKey = $SYSTEM.Util.GetEnviron("OPENAI_API_KEY")
-	If apiKey = "" {
-		Quit {"error": "OPENAI_API_KEY is not set."}
-	}
+	Set apiKey = $SYSTEM.Util.GetEnviron("GEMINI_API_KEY")
+	If apiKey = "" Quit {"error": "GEMINI_API_KEY is not set."}
 
-	// Step 4 — Call the LLM
 	Set result = ""
 	Try {
-		Set provider = ##class(%AI.Provider).Create("openai", {"api_key": (apiKey)})
+		Set provider = ##class(%AI.Provider).Create("gemini", {"api_key": (apiKey)})
 		Set agent = ##class(%AI.Agent).%New(provider)
-		Set agent.Model = "gpt-4o"
+		Set agent.Model = "gemini-1.5-pro"
 		Set agent.SystemPrompt = "You are a technical documentation specialist for healthcare integration systems built on InterSystems IRIS."
 		Set session = agent.CreateSession()
 		Set response = agent.Chat(session, prompt)
@@ -585,16 +624,14 @@ ClassMethod GeneratePreview(Target As %String, DocType As %String, Namespace As 
 	Set prompt = prompt _ "}" _ $CHAR(10)
 	Set prompt = prompt _ "Here is the configuration: " _ $CHAR(10) _ context
 
-	// Step 3 — Verify API key
-	Set apiKey = $SYSTEM.Util.GetEnviron("OPENAI_API_KEY")
-	If apiKey = "" Quit {"error": "OPENAI_API_KEY is not set."}
+	Set apiKey = $SYSTEM.Util.GetEnviron("GEMINI_API_KEY")
+	If apiKey = "" Quit {"error": "GEMINI_API_KEY is not set."}
 
-	// Step 4 — Call the LLM and parse the outline
 	Set result = ""
 	Try {
-		Set provider = ##class(%AI.Provider).Create("openai", {"api_key": (apiKey)})
+		Set provider = ##class(%AI.Provider).Create("gemini", {"api_key": (apiKey)})
 		Set agent = ##class(%AI.Agent).%New(provider)
-		Set agent.Model = "gpt-4o"
+		Set agent.Model = "gemini-1.5-pro"
 		Set agent.SystemPrompt = "You are a documentation specialist. Always respond with valid JSON only."
 		Set session = agent.CreateSession()
 		Set response = agent.Chat(session, prompt)
@@ -631,7 +668,7 @@ ClassMethod GeneratePreview(Target As %String, DocType As %String, Namespace As 
 /// The output covers: overall production purpose, each component explained in plain English,
 /// why each component exists, the data flow from start to finish, key settings explained,
 /// and the impact of removing any component.
-ClassMethod GenerateDocumentation(ProductionName As %String(DESCRIPTION="The full name of the production to document"), Namespace As %String = "", TemplateText As %String = "", Audience As %String = "developer") As %DynamicObject
+ClassMethod GenerateDocumentation(ProductionName As %String(DESCRIPTION="The full name of the production to document"), Namespace As %String = "", TemplateText As %String = "", Audience As %String = "developer", UserInstructions As %String = "") As %DynamicObject
 {
 	New $NAMESPACE
 	If Namespace '= "" Set $NAMESPACE = Namespace
@@ -658,12 +695,14 @@ ClassMethod GenerateDocumentation(ProductionName As %String(DESCRIPTION="The ful
 		Set prompt = prompt _ "IMPORTANT AUDIENCE INSTRUCTION: " _ audienceInstructions _ $CHAR(10)
 	}
 	If TemplateText '= "" {
-		Set prompt = prompt _ "IMPORTANT: The user has provided an example document to use as a style template." _ $CHAR(10)
-		Set prompt = prompt _ "You MUST replicate its exact section structure, headings, tone, and level of detail." _ $CHAR(10)
-		Set prompt = prompt _ "The template uses # for top-level headings, ## for section headings, ### for subsection headings." _ $CHAR(10)
-		Set prompt = prompt _ "Use the same heading levels and section names from the template, adapted for this production." _ $CHAR(10)
-		Set prompt = prompt _ "ALWAYS use markdown heading syntax (# ## ###) for section titles — never output headings as plain text." _ $CHAR(10)
-		Set prompt = prompt _ "Example template document: " _ $CHAR(10) _ TemplateText _ $CHAR(10) _ $CHAR(10)
+		// Analyze the template to produce a precise structural blueprint
+		Set blueprint = ..AnalyzeTemplate(TemplateText)
+		Set prompt = prompt _ "IMPORTANT: The user has provided a template document. An analysis of its exact structure is below." _ $CHAR(10)
+		Set prompt = prompt _ "You MUST follow this structural blueprint precisely — match every heading level, content format," _ $CHAR(10)
+		Set prompt = prompt _ "bullet/list style, level of detail, and tone described. If the blueprint says a section uses" _ $CHAR(10)
+		Set prompt = prompt _ "numbered steps, use numbered steps. If it says bullet points with bold labels, do that." _ $CHAR(10)
+		Set prompt = prompt _ "ALWAYS use markdown heading syntax (# ## ###) for section titles." _ $CHAR(10) _ $CHAR(10)
+		Set prompt = prompt _ "STRUCTURAL BLUEPRINT TO FOLLOW:" _ $CHAR(10) _ blueprint _ $CHAR(10) _ $CHAR(10)
 		Set prompt = prompt _ "Now generate documentation for the following IRIS production using that exact structure:" _ $CHAR(10)
 	} Else {
 		Set prompt = prompt _ "I am providing you with the full configuration of an IRIS Interoperability Production." _ $CHAR(10)
@@ -681,20 +720,20 @@ ClassMethod GenerateDocumentation(ProductionName As %String(DESCRIPTION="The ful
 	Set prompt = prompt _ "   c. Any conditional logic applied during transformation" _ $CHAR(10)
 	Set prompt = prompt _ "   d. What would break if this transform were missing or incorrect" _ $CHAR(10)
 	Set prompt = prompt _ "Write in clear plain English for both technical and non-technical readers." _ $CHAR(10)
+	If UserInstructions '= "" {
+		Set prompt = prompt _ $CHAR(10) _ "IMPORTANT: The user had a conversation with you before generating this document. Here are their messages — they may contain specific feedback, preferences, or instructions about how the documentation should be written. Follow any guidance they provided:" _ $CHAR(10)
+		Set prompt = prompt _ UserInstructions _ $CHAR(10)
+	}
 	Set prompt = prompt _ "Here is the production configuration including any referenced data transforms: " _ $CHAR(10) _ summary.%ToJSON()
 
-	// Step 3 — Verify API key is available
-	Set apiKey = $SYSTEM.Util.GetEnviron("OPENAI_API_KEY")
-	If apiKey = "" {
-		Quit {"error": "OPENAI_API_KEY is not set. Add your OpenAI API key to the .env file in the project root and restart the container."}
-	}
+	Set apiKey = $SYSTEM.Util.GetEnviron("GEMINI_API_KEY")
+	If apiKey = "" Quit {"error": "GEMINI_API_KEY is not set."}
 
-	// Step 4 — Call the LLM and return the generated documentation
 	Set result = ""
 	Try {
-		Set provider = ##class(%AI.Provider).Create("openai", {"api_key": (apiKey)})
+		Set provider = ##class(%AI.Provider).Create("gemini", {"api_key": (apiKey)})
 		Set agent = ##class(%AI.Agent).%New(provider)
-		Set agent.Model = "gpt-4o"
+		Set agent.Model = "gemini-1.5-pro"
 		Set agent.SystemPrompt = "You are a technical documentation specialist for healthcare integration systems built on InterSystems IRIS."
 		Set session = agent.CreateSession()
 		Set response = agent.Chat(session, prompt)

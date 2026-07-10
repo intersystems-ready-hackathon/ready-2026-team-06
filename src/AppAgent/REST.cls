@@ -249,6 +249,22 @@ ClassMethod Document() As %Status
 	Set audience = body.audience
 	If audience = "" Set audience = "developer"
 
+	// Extract user feedback from the chat session if one exists
+	Set userInstructions = ""
+	Set docSessionId = body.%Get("sessionId")
+	If docSessionId '= "" {
+		Set historyJSON = $GET(^AppAgent.Sessions(docSessionId))
+		If historyJSON '= "" {
+			Set historyArr = ##class(%Library.DynamicArray).%FromJSON(historyJSON)
+			For i = 0:1:historyArr.%Size()-1 {
+				Set msg = historyArr.%Get(i)
+				If msg.role = "user" {
+					Set userInstructions = userInstructions _ msg.text _ $CHAR(10)
+				}
+			}
+		}
+	}
+
 	If target = "" {
 		Set %response.ContentType = "application/json"
 		Set %response.Status = "400 Bad Request"
@@ -265,11 +281,11 @@ ClassMethod Document() As %Status
 
 	// Generate documentation based on the type selected
 	If docType = "production" {
-		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateDocumentation(target, ns, templateText, audience)
+		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateDocumentation(target, ns, templateText, audience, userInstructions)
 	} ElseIf docType = "dtl" {
-		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateComponentDocumentation(target, "DTL", ns, templateText, audience)
+		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateComponentDocumentation(target, "DTL", ns, templateText, audience, userInstructions)
 	} ElseIf docType = "bpl" {
-		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateComponentDocumentation(target, "BPL", ns, templateText, audience)
+		Set docResult = ##class(AppAgent.Tools.ProductionDocs).GenerateComponentDocumentation(target, "BPL", ns, templateText, audience, userInstructions)
 	} Else {
 		Set %response.ContentType = "application/json"
 		Set %response.Status = "400 Bad Request"
